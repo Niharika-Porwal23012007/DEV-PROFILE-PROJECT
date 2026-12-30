@@ -155,5 +155,51 @@ describe('AnalysisService Unit Tests (Section 6 & 11)', () => {
       assert.strictEqual(plan.tasks.length, 3);
       assert.ok(plan.tasks.every(t => t.reason && t.minutes > 0));
     });
+
+    it('resets freeze allowance across separate 7-day windows and detects longest consecutive run', () => {
+      const days = [
+        { date: '2026-10-16', score: 80 },
+        { date: '2026-10-15', score: 0 },  // freeze in window 0
+        { date: '2026-10-14', score: 80 },
+        { date: '2026-10-13', score: 80 },
+        { date: '2026-10-12', score: 80 },
+        { date: '2026-10-11', score: 80 },
+        { date: '2026-10-10', score: 80 },
+        { date: '2026-10-09', score: 80 },
+        { date: '2026-10-08', score: 0 },  // freeze in window 1
+        { date: '2026-10-07', score: 80 }
+      ];
+      const result = AnalysisService.calculateStreak(days, 30);
+      assert.strictEqual(result.currentStreak, 8);
+      assert.strictEqual(result.longestStreak, 8);
+      assert.strictEqual(result.freezeDaysUsedThisWeek, 1);
+    });
+
+    it('handles missing calendar date gaps in calculateStreak', () => {
+      const days = [
+        { date: '2026-10-20', score: 80 },
+        { date: '2026-10-15', score: 80 } // 4 missing days between
+      ];
+      const result = AnalysisService.calculateStreak(days, 30);
+      assert.strictEqual(result.currentStreak, 1);
+      assert.strictEqual(result.longestStreak, 1);
+    });
+
+    it('matches plural Graphs and Trees topic tags in mapSkillGaps', () => {
+      const gaps = AnalysisService.mapSkillGaps({ Graphs: 12, Trees: 10 }, {}, {});
+      const categories = gaps.map(g => g.category);
+      assert.ok(categories.includes('Graphs'));
+      assert.ok(categories.includes('Trees'));
+    });
+
+    it('converts peak coding hours using the requested timezone', () => {
+      // 14:30 UTC is 20:00 IST (Asia/Kolkata)
+      const res = AnalysisService.analyzeBestTimes(
+        [{ timestamp: '2026-10-20T14:30:00.000Z', durationSec: 3600 }],
+        'Asia/Kolkata'
+      );
+      assert.strictEqual(res.peakHours[0].hour, 20);
+      assert.strictEqual(res.peakHours[0].activeMinutes, 60);
+    });
   });
 });

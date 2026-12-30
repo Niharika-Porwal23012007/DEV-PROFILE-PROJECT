@@ -14,7 +14,7 @@ import { randomUUID } from 'crypto';
  */
 export async function runNightlyJobs() {
   console.log('[Scheduler] Starting nightly data sync & calculation jobs...');
-  const users = db.prepare('SELECT id, github_token_enc, leetcode_username FROM users').all() as any[];
+  const users = db.prepare('SELECT id, github_token_enc, github_username, leetcode_username FROM users').all() as any[];
 
   const yesterday = new Date();
   yesterday.setDate(yesterday.getDate() - 1);
@@ -22,8 +22,8 @@ export async function runNightlyJobs() {
 
   for (const user of users) {
     try {
-      // 1. Sync GitHub if token present
-      if (user.github_token_enc) {
+      // 1. Sync GitHub if token or public username present
+      if (user.github_token_enc || user.github_username) {
         await GitHubSync.syncUser(user.id);
       }
 
@@ -35,16 +35,18 @@ export async function runNightlyJobs() {
         await LeetCodeSync.syncUser(user.id);
       }
 
-      // 3. Calculate and record yesterday's consistency score
+      // 3. Calculate and record yesterday's consistency score using user's goal
       const solves = db.prepare("SELECT COUNT(*) as count FROM leetcode_solved_problems WHERE user_id = ? AND date(solved_at) = ?").get(user.id, targetDate) as any;
       const commits = db.prepare("SELECT commits FROM github_daily WHERE user_id = ? AND date = ?").get(user.id, targetDate) as any;
       const coding = db.prepare("SELECT total_sec FROM coding_daily WHERE user_id = ? AND date = ?").get(user.id, targetDate) as any;
+      const goalRow = db.prepare("SELECT target_value FROM goals WHERE user_id = ? AND type = 'daily_coding_min'").get(user.id) as any;
 
       const solvedCount = solves?.count || 0;
       const commitCount = commits?.commits || 0;
       const codingMinutes = Math.round((coding?.total_sec || 0) / 60);
+      const codingTargetMin = Number(goalRow?.target_value || 60);
 
-      const score = AnalysisService.calculateDailyScore(solvedCount, commitCount, codingMinutes);
+      const score = AnalysisService.calculateDailyScore(solvedCount, commitCount, codingMinutes, codingTargetMin);
 
       db.prepare(`
         INSERT INTO daily_scores (id, user_id, date, consistency_score, leetcode_pts, github_pts, coding_pts)

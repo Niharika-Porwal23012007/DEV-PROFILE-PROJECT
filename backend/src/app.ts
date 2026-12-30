@@ -12,13 +12,29 @@ import { userRouter } from './routes/userRoutes';
 import { errorHandler } from './middleware/errorHandler';
 import path from 'path';
 import fs from 'fs';
+import { config } from './config';
 
 export const app = express();
 
+const allowedOrigins = new Set([
+  config.frontendUrl.replace(/\/$/, ''),
+  'http://localhost:3000',
+  'http://localhost:5173'
+]);
+
 app.use(cors({
-  origin: '*', // Allow frontend development origin
+  origin(origin, callback) {
+    // Allow same-origin / non-browser requests (e.g. VS Code extension, curl)
+    if (!origin) return callback(null, true);
+    const clean = origin.replace(/\/$/, '');
+    if (allowedOrigins.has(clean) || /^https:\/\/[a-z0-9-]+\.run\.app$/i.test(clean)) {
+      return callback(null, true);
+    }
+    return callback(null, false);
+  },
   methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
-  allowedHeaders: ['Content-Type', 'Authorization', 'x-demo-user']
+  allowedHeaders: ['Content-Type', 'Authorization', 'X-Cron-Secret'],
+  credentials: true
 }));
 
 app.use(express.json({ limit: '10mb' }));

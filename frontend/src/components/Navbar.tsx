@@ -35,12 +35,7 @@ export const Navbar: React.FC<NavbarProps> = ({
   const [syncing, setSyncing] = useState(false);
   const [syncMessage, setSyncMessage] = useState<string | null>(null);
   const [syncError, setSyncError] = useState<string | null>(null);
-  const [profiles, setProfiles] = useState<any[]>([]);
   const [showProfileMenu, setShowProfileMenu] = useState(false);
-
-  useEffect(() => {
-    api.getProfiles().then(res => setProfiles(res.profiles || [])).catch(() => {});
-  }, [user]);
 
   const handleSync = async () => {
     try {
@@ -61,21 +56,6 @@ export const Navbar: React.FC<NavbarProps> = ({
       setTimeout(() => setSyncError(null), 4500);
     } finally {
       setSyncing(false);
-    }
-  };
-
-  const handleSelectProfile = async (p: any) => {
-    setShowProfileMenu(false);
-    try {
-      const res = await api.registerOrLogin({
-        email: p.email,
-        githubUsername: p.github_username,
-        leetcodeUsername: p.leetcode_username
-      });
-      localStorage.setItem('devprofile_token', res.token);
-      if (onSwitchProfile) onSwitchProfile(res.user);
-    } catch (e) {
-      console.error(e);
     }
   };
 
@@ -172,35 +152,14 @@ export const Navbar: React.FC<NavbarProps> = ({
 
             {showProfileMenu && (
               <div className="absolute right-0 mt-2 w-64 bg-white dark:bg-[#131316] border border-neutral-200 dark:border-white/[0.1] rounded-2xl shadow-xl p-2 z-50">
-                <div className="px-2.5 py-1.5 text-[11px] font-semibold text-neutral-500 dark:text-neutral-400 border-b border-neutral-100 dark:border-white/[0.06]">
-                  Switch Developer Profile
-                </div>
-                <div className="max-h-56 overflow-y-auto py-1 space-y-0.5">
-                  {profiles.map((p) => (
-                    <button
-                      key={p.id}
-                      type="button"
-                      onClick={() => handleSelectProfile(p)}
-                      className={`w-full flex items-center justify-between px-2.5 py-2 rounded-xl text-left text-xs transition-colors ${
-                        p.id === user.id
-                          ? 'bg-[#FFF1ED] dark:bg-[#FF4D24]/15 text-[#FF4D24] font-semibold'
-                          : 'hover:bg-neutral-100 dark:hover:bg-white/[0.05] text-neutral-700 dark:text-neutral-300'
-                      }`}
-                    >
-                      <div className="truncate">
-                        <div className="font-semibold truncate">{p.name}</div>
-                        <div className="text-[11px] text-neutral-500 dark:text-neutral-400 font-mono truncate">
-                          @{p.github_username || p.leetcode_username || 'dev'}
-                        </div>
-                      </div>
-                      {p.id === user.id && (
-                        <span className="text-[11px] font-semibold text-[#FF4D24]">Active</span>
-                      )}
-                    </button>
-                  ))}
+                <div className="px-2.5 py-2 border-b border-neutral-100 dark:border-white/[0.06]">
+                  <div className="font-semibold text-xs text-[#111114] dark:text-white truncate">{user.name}</div>
+                  <div className="text-[11px] text-neutral-500 dark:text-neutral-400 font-mono truncate">
+                    @{user.githubUsername || user.leetcodeUsername || user.publicSlug}
+                  </div>
                 </div>
 
-                <div className="pt-1.5 border-t border-neutral-100 dark:border-white/[0.06]">
+                <div className="pt-1.5">
                   <button
                     type="button"
                     onClick={onLogout}

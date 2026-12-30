@@ -2,7 +2,7 @@
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-indigo.svg)](https://opensource.org/licenses/MIT)
 [![Build Status](https://img.shields.io/badge/Build-Passing-emerald.svg)]()
-[![Tests](https://img.shields.io/badge/Tests-22%20Passed-emerald.svg)]()
+[![Tests](https://img.shields.io/badge/Tests-56%20Passed-emerald.svg)]()
 [![Platform](https://img.shields.io/badge/Stack-React%20%7C%20Node%20%7C%20TypeScript%20%7C%20VS%20Code-blue.svg)]()
 
 > **Final Year Major Project (2026)**  
@@ -98,19 +98,19 @@ cd ../extension && npm install
 # Seed database with realistic 35-day academic dataset for Niharika Porwal
 cd backend && npm run seed
 
-# Run the automated test suite (22 tests)
-npm test
+# Run the automated test suite (56 tests across backend & frontend utils)
+cd .. && npm test
 ```
 
 ### 3. Start the Application
 From the repository root:
 ```bash
-# Concurrently launches backend (port 5000) and frontend (port 5173):
+# Builds frontend and launches Express + API + UI on port 3000:
 npm run dev
 ```
 
-Visit **`http://localhost:5173`** in your browser.  
-Click **"Demo Login (Instant)"** to instantly access the full authenticated dashboard!
+Visit **`http://localhost:3000`** in your browser.  
+Click **"Instant Demo"** to access the pre-seeded workspace backed by persistent SQLite (`backend/devprofile.sqlite`)!
 
 ---
 

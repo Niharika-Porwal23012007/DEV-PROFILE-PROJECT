@@ -16,6 +16,7 @@ export class SessionTracker {
   private finishedBuffer: SessionPayload[] = [];
   private isPaused: boolean = false;
   private uploadTimer: NodeJS.Timeout | null = null;
+  private warnedMissingKey: boolean = false;
 
   constructor(private context: vscode.ExtensionContext) {
     this.startUploadInterval();
@@ -124,8 +125,11 @@ export class SessionTracker {
     const merged: SessionPayload[] = [];
     for (const curr of this.finishedBuffer) {
       const prev = merged[merged.length - 1];
+      const prevDate = prev?.start?.split('T')[0];
+      const currDate = curr.start.split('T')[0];
       if (
         prev &&
+        prevDate === currDate &&
         prev.project === curr.project &&
         prev.language === curr.language &&
         prev.file === curr.file
@@ -149,7 +153,14 @@ export class SessionTracker {
     const apiUrl = config.get<string>('apiUrl', 'http://localhost:3000');
     const apiKey = config.get<string>('apiKey', '');
 
-    if (!apiKey) return;
+    if (!apiKey) {
+      if (!this.warnedMissingKey) {
+        this.warnedMissingKey = true;
+        vscode.window.showWarningMessage('DevProfile: Set devprofile.apiKey and devprofile.apiUrl in Settings to sync coding sessions.');
+      }
+      return;
+    }
+    this.warnedMissingKey = false;
 
     const toSend = [...this.finishedBuffer];
     this.finishedBuffer = [];

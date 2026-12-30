@@ -29,6 +29,10 @@ export class TimerManager {
     });
     await vscode.window.showTextDocument(doc);
 
+    if (this.intervalHandle) {
+      clearInterval(this.intervalHandle);
+      this.intervalHandle = null;
+    }
     vscode.window.showInformationMessage(`DevProfile: Started timer for "${this.activeProblem}"`);
     this.updateStatus();
     this.intervalHandle = setInterval(() => this.updateStatus(), 1000);

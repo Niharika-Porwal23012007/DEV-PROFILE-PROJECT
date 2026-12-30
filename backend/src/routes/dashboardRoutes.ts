@@ -217,19 +217,25 @@ dashboardRouter.get('/insights', requireAuth, (req: Request, res: Response) => {
   const topicData = AnalysisService.getUserTopicData(userId);
   const weaknessResult = AnalysisService.analyzeWeaknesses(topicData);
 
-  // 2. Balance Detector: last 42 days of activity
+  // 2. Balance Detector: last 42 days across ALL sources (not just github_daily)
   const activityHistory = db.prepare(`
     SELECT
-      gh.date,
-      gh.commits,
+      d.date,
+      COALESCE(gh.commits, 0) as commits,
       COALESCE(cd.total_sec, 0) as codingSec,
-      (SELECT COUNT(*) FROM leetcode_solved_problems sp WHERE sp.user_id = ? AND date(sp.solved_at) = gh.date) as leetcodeSolves
-    FROM github_daily gh
-    LEFT JOIN coding_daily cd ON cd.user_id = gh.user_id AND cd.date = gh.date
-    WHERE gh.user_id = ?
-    ORDER BY gh.date DESC
+      (SELECT COUNT(*) FROM leetcode_solved_problems sp WHERE sp.user_id = d.user_id AND date(sp.solved_at) = d.date) as leetcodeSolves
+    FROM (
+      SELECT date, user_id FROM github_daily WHERE user_id = ?
+      UNION
+      SELECT date, user_id FROM coding_daily WHERE user_id = ?
+      UNION
+      SELECT date(solved_at) as date, user_id FROM leetcode_solved_problems WHERE user_id = ? AND solved_at IS NOT NULL
+    ) d
+    LEFT JOIN github_daily gh ON gh.user_id = d.user_id AND gh.date = d.date
+    LEFT JOIN coding_daily cd ON cd.user_id = d.user_id AND cd.date = d.date
+    ORDER BY d.date DESC
     LIMIT 42
-  `).all(userId, userId) as any[];
+  `).all(userId, userId, userId) as any[];
 
   const balanceResult = AnalysisService.detectBalance(activityHistory);
 
@@ -272,7 +278,7 @@ dashboardRouter.get('/insights', requireAuth, (req: Request, res: Response) => {
   const bestTimes = AnalysisService.analyzeBestTimes(sessions, user?.timezone || 'Asia/Kolkata');
 
   // 5. Interview Readiness Score
-  const streakScores = db.prepare('SELECT consistency_score as score FROM daily_scores WHERE user_id = ? ORDER BY date DESC LIMIT 30').all(userId) as any[];
+  const streakScores = db.prepare('SELECT date, consistency_score as score FROM daily_scores WHERE user_id = ? ORDER BY date DESC LIMIT 30').all(userId) as any[];
   const streak = AnalysisService.calculateStreak(streakScores);
   const avgScore = streakScores.length > 0 ? streakScores.reduce((a, b) => a + b.score, 0) / streakScores.length : 50;
   const commitsTotal = db.prepare('SELECT SUM(commits) as total FROM github_daily WHERE user_id = ?').get(userId) as any;

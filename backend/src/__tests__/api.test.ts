@@ -495,5 +495,89 @@ describe('DevProfile Backend Integration Tests (Section 4 & 11)', () => {
     assert.strictEqual(meAfter.body.connectedSources.vscode.connected, true);
     assert.strictEqual(meAfter.body.connectedSources.vscode.sessionCount, 1);
   });
+
+  it('Security: GET /api/auth/profiles requires auth and exposes only caller profile', async () => {
+    const unauth = await request(app).get('/api/auth/profiles');
+    assert.strictEqual(unauth.status, 401);
+
+    const authRes = await request(app)
+      .get('/api/auth/profiles')
+      .set('Authorization', `Bearer ${authToken}`);
+    assert.strictEqual(authRes.status, 200);
+    assert.strictEqual(authRes.body.profiles.length, 1);
+    assert.strictEqual(authRes.body.profiles[0].id, 'usr_abc_001');
+  });
+
+  it('Security: POST /api/scheduler/trigger rejects unauthenticated and regular JWT callers', async () => {
+    const noSecret = await request(app).post('/api/scheduler/trigger');
+    assert.strictEqual(noSecret.status, 403);
+
+    const withUserJwt = await request(app)
+      .post('/api/scheduler/trigger')
+      .set('Authorization', `Bearer ${authToken}`);
+    assert.strictEqual(withUserJwt.status, 403);
+  });
+
+  it('Security: password-protected accounts reject wrong password and handle overwrite attempts', async () => {
+    const createRes = await request(app)
+      .post('/api/auth/register-or-login')
+      .send({
+        name: 'Protected Student',
+        email: 'protected_student@example.com',
+        password: 'strongpassword',
+        githubUsername: 'protected-gh-user'
+      });
+    assert.strictEqual(createRes.status, 200);
+
+    const wrongPwd = await request(app)
+      .post('/api/auth/register-or-login')
+      .send({
+        email: 'protected_student@example.com',
+        password: 'wrongpassword',
+        githubUsername: 'protected-gh-user'
+      });
+    assert.strictEqual(wrongPwd.status, 401);
+
+    const noPwd = await request(app)
+      .post('/api/auth/register-or-login')
+      .send({
+        githubUsername: 'protected-gh-user'
+      });
+    assert.strictEqual(noPwd.status, 401);
+  });
+
+  it('Security: POST /api/problem-times validates durationSec bounds', async () => {
+    const negRes = await request(app)
+      .post('/api/problem-times')
+      .set('Authorization', `Bearer ${authToken}`)
+      .send({ problem: 'two-sum', durationSec: -10 });
+    assert.strictEqual(negRes.status, 400);
+
+    const hugeRes = await request(app)
+      .post('/api/problem-times')
+      .set('Authorization', `Bearer ${authToken}`)
+      .send({ problem: 'two-sum', durationSec: 999999 });
+    assert.strictEqual(hugeRes.status, 400);
+  });
+
+  it('Anti-fabrication: project draft uses repo data instead of hardcoded DevProfile bullets', async () => {
+    const draftRes = await request(app)
+      .post('/api/drafts')
+      .set('Authorization', `Bearer ${authToken}`)
+      .send({ type: 'project', repoName: 'algo-visualizer' });
+    assert.strictEqual(draftRes.status, 200);
+    assert.ok(!draftRes.body.text.includes('Spaced-repetition queue with 3, 7, 21'));
+    assert.ok(draftRes.body.text.includes('algo-visualizer'));
+  });
+
+  it('Security: deleting demo user makes POST /api/auth/demo-login return 404 (never hijacks another user)', async () => {
+    const delRes = await request(app)
+      .delete('/api/account')
+      .set('Authorization', `Bearer ${authToken}`);
+    assert.strictEqual(delRes.status, 200);
+
+    const demoAfterDelete = await request(app).post('/api/auth/demo-login');
+    assert.strictEqual(demoAfterDelete.status, 404);
+  });
 });
 

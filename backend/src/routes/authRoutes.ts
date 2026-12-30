@@ -4,42 +4,73 @@ import { randomUUID } from 'crypto';
 import axios from 'axios';
 import { db } from '../db/database';
 import { config } from '../config';
-import { encryptToken, generateApiKey, hashApiKey, generateOAuthState } from '../services/cryptoService';
+import {
+  encryptToken,
+  generateApiKey,
+  hashApiKey,
+  hashPassword,
+  verifyPassword,
+  generateOAuthState,
+  safeEqual
+} from '../services/cryptoService';
 import { requireAuth } from '../middleware/authMiddleware';
 import { AppError } from '../middleware/errorHandler';
 import { GitHubSync } from '../sync/githubSync';
-import { LeetCodeSync } from '../sync/leetcodeSync';
+import { LeetCodeSync, parseSubmissionCalendarByDate } from '../sync/leetcodeSync';
 import { AnalysisService } from '../services/analysisService';
 import { validateGitHubId, validateLeetCodeId, validateOptionalEmail } from '../utils/handleValidation';
 
 export const authRouter = Router();
 
-// In-memory OAuth state tracker to prevent CSRF attacks (Section 9)
-const pendingStates = new Set<string>();
+const DEMO_USER_ID = 'usr_abc_001';
+const OAUTH_STATE_COOKIE = 'devprofile_oauth_state';
+const pendingStates = new Map<string, number>();
+
+function generateUniqueSlug(baseInput: string): string {
+  const cleaned = baseInput.toLowerCase().replace(/[^a-z0-9_]/g, '').slice(0, 32) || `dev_${Math.floor(Math.random() * 10000)}`;
+  let candidate = cleaned;
+  let suffix = 2;
+  while (db.prepare('SELECT id FROM users WHERE LOWER(public_slug) = LOWER(?)').get(candidate)) {
+    candidate = `${cleaned}_${suffix}`;
+    suffix++;
+  }
+  return candidate;
+}
+
+function readCookie(req: Request, name: string): string | null {
+  const header = req.headers.cookie;
+  if (!header) return null;
+  for (const part of header.split(';')) {
+    const [k, ...rest] = part.trim().split('=');
+    if (k === name) return decodeURIComponent(rest.join('='));
+  }
+  return null;
+}
 
 /**
  * GET /api/auth/profiles
- * List all registered developer accounts for quick switching
+ * Returns only the authenticated user's own profile (no public user enumeration / PII leak)
  */
-authRouter.get('/auth/profiles', (req: Request, res: Response) => {
+authRouter.get('/auth/profiles', requireAuth, (req: Request, res: Response) => {
   const users = db.prepare(`
     SELECT id, name, email, github_username, leetcode_username, public_slug, created_at
     FROM users
-    ORDER BY created_at DESC
-  `).all();
+    WHERE id = ?
+  `).all(req.user!.id);
   res.json({ profiles: users });
 });
 
 /**
  * POST /api/auth/register-or-login
- * Allows ANY developer / student to log in or register with their own GitHub & LeetCode IDs
+ * Seamless sign-up/sign-in for a college project with password protection & takeover guards
  */
 authRouter.post('/auth/register-or-login', async (req: Request, res: Response, next: NextFunction) => {
-  const { name, email, githubUsername, leetcodeUsername } = req.body;
+  const { name, email, password, githubUsername, leetcodeUsername } = req.body;
 
   const cleanGh = typeof githubUsername === 'string' ? githubUsername.trim() : '';
   const cleanLc = typeof leetcodeUsername === 'string' ? leetcodeUsername.trim() : '';
   const rawEmail = typeof email === 'string' ? email.trim() : '';
+  const rawPassword = typeof password === 'string' ? password : '';
 
   if (!cleanGh && !cleanLc) {
     return next(new AppError('BAD_REQUEST', 'Please write a correct GitHub ID or LeetCode ID to open your workspace.', 400));
@@ -66,15 +97,20 @@ authRouter.post('/auth/register-or-login', async (req: Request, res: Response, n
     }
   }
 
-  const cleanEmail = (rawEmail || `${cleanGh || cleanLc}@devprofile.io`).toLowerCase();
-  const cleanName = (typeof name === 'string' && name.trim() ? name.trim() : cleanGh || cleanLc || 'Developer');
+  if (rawPassword && rawPassword.length < 6) {
+    return next(new AppError('WEAK_PASSWORD', 'Password must be at least 6 characters long.', 400));
+  }
 
-  // 1. Look up existing user by email or GitHub/LeetCode handle
+  const cleanEmail = (rawEmail || `${cleanGh || cleanLc}@devprofile.io`).toLowerCase();
+  const cleanName = typeof name === 'string' && name.trim() ? name.trim() : cleanGh || cleanLc || 'Developer';
+
+  // Look up existing user by email, GitHub handle, or LeetCode handle
   let user = db.prepare(`
     SELECT * FROM users
     WHERE LOWER(email) = LOWER(?)
        OR (github_username IS NOT NULL AND ? != '' AND LOWER(github_username) = LOWER(?))
        OR (leetcode_username IS NOT NULL AND ? != '' AND LOWER(leetcode_username) = LOWER(?))
+    LIMIT 1
   `).get(cleanEmail, cleanGh, cleanGh, cleanLc, cleanLc) as any;
 
   let rawApiKey: string | null = null;
@@ -83,17 +119,17 @@ authRouter.post('/auth/register-or-login', async (req: Request, res: Response, n
     const newId = `usr_${randomUUID().slice(0, 8)}`;
     rawApiKey = generateApiKey();
     const apiKeyHash = hashApiKey(rawApiKey);
-    const publicSlug = (cleanGh || cleanLc || cleanName.split(' ')[0] || `dev_${Math.floor(Math.random() * 10000)}`)
-      .toLowerCase()
-      .replace(/[^a-z0-9_]/g, '');
+    const passwordHash = rawPassword ? hashPassword(rawPassword) : null;
+    const publicSlug = generateUniqueSlug(cleanGh || cleanLc || cleanName.split(' ')[0]);
 
     db.prepare(`
-      INSERT INTO users (id, name, email, github_username, leetcode_username, api_key_hash, public_slug, is_public, timezone)
-      VALUES (?, ?, ?, ?, ?, ?, ?, 1, 'Asia/Kolkata')
+      INSERT INTO users (id, name, email, password_hash, github_username, leetcode_username, api_key_hash, public_slug, is_public, timezone)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, 'Asia/Kolkata')
     `).run(
       newId,
       cleanName,
       cleanEmail,
+      passwordHash,
       cleanGh || null,
       cleanLc || null,
       apiKeyHash,
@@ -116,14 +152,13 @@ authRouter.post('/auth/register-or-login', async (req: Request, res: Response, n
       console.warn('[Register] Background initial sync caught:', e);
     }
 
-    // Recompute daily_scores strictly from verified synced activity (zero fabricated solves or commits)
-    const { parseSubmissionCalendarByDate } = await import('../sync/leetcodeSync');
+    // Recompute daily_scores strictly from verified synced activity (real GROUP BY on SQLite)
     const latestLcSnap = db.prepare('SELECT calendar_json FROM leetcode_snapshots WHERE user_id = ? ORDER BY date DESC LIMIT 1').get(newId) as any;
     const lcCalByDate = parseSubmissionCalendarByDate(latestLcSnap?.calendar_json);
     const ghRows = db.prepare('SELECT date, commits FROM github_daily WHERE user_id = ?').all(newId) as any[];
     const ghMap = new Map<string, number>(ghRows.map(r => [r.date, Number(r.commits || 0)]));
     const lcProblemRows = db.prepare('SELECT date(solved_at) as d, COUNT(*) as c FROM leetcode_solved_problems WHERE user_id = ? GROUP BY date(solved_at)').all(newId) as any[];
-    const lcProbMap = new Map<string, number>(lcProblemRows.map(r => [r.d, Number(r.c || 0)]));
+    const lcProbMap = new Map<string, number>(lcProblemRows.filter(r => r.d).map(r => [r.d, Number(r.c || 0)]));
 
     const allDates = new Set<string>([
       ...ghMap.keys(),
@@ -135,22 +170,28 @@ authRouter.post('/auth/register-or-login', async (req: Request, res: Response, n
     for (const ds of allDates) {
       const commits = ghMap.get(ds) || 0;
       const solves = Math.max(lcProbMap.get(ds) || 0, lcCalByDate[ds] || 0);
-      const sc = AnalysisService.calculateDailyScore(solves, commits, 0);
+      const sc = AnalysisService.calculateDailyScore(solves, commits, 0, 60);
       insertScore.run(randomUUID(), newId, ds, sc.totalScore, sc.leetcodePts, sc.githubPts, sc.codingPts);
     }
   } else {
-    // If user already exists, update their handles if new ones were provided and re-sync cleanly
-    if (cleanGh && user.github_username !== cleanGh) {
-      db.prepare('UPDATE users SET github_username = ?, github_token_enc = NULL WHERE id = ?').run(cleanGh, user.id);
-      db.prepare('DELETE FROM github_repos WHERE user_id = ?').run(user.id);
-      db.prepare('DELETE FROM github_daily WHERE user_id = ?').run(user.id);
-      await GitHubSync.syncUser(user.id).catch(console.warn);
-      user.github_username = cleanGh;
-    }
-    if (cleanLc && user.leetcode_username !== cleanLc) {
-      db.prepare('UPDATE users SET leetcode_username = ? WHERE id = ?').run(cleanLc, user.id);
-      await LeetCodeSync.syncUser(user.id, true).catch(console.warn);
-      user.leetcode_username = cleanLc;
+    // Existing account found: enforce password if configured, and block destructive unauthenticated handle overwrites
+    if (user.password_hash) {
+      if (!rawPassword || !verifyPassword(rawPassword, user.password_hash)) {
+        return next(new AppError('INVALID_CREDENTIALS', 'Incorrect password for this account.', 401));
+      }
+    } else if (user.id !== DEMO_USER_ID) {
+      // Do not allow an unauthenticated caller to claim someone else's account by passing conflicting handles
+      const emailMatches = rawEmail && user.email && user.email.toLowerCase() === rawEmail.toLowerCase();
+      const ghMatches = cleanGh && user.github_username && user.github_username.toLowerCase() === cleanGh.toLowerCase();
+      const lcMatches = cleanLc && user.leetcode_username && user.leetcode_username.toLowerCase() === cleanLc.toLowerCase();
+      const tryingToReplaceGh = Boolean(cleanGh && user.github_username && !ghMatches);
+      const tryingToReplaceLc = Boolean(cleanLc && user.leetcode_username && !lcMatches);
+      if (tryingToReplaceGh || tryingToReplaceLc) {
+        return next(new AppError('ACCOUNT_CONFLICT', 'An account already exists with this email or handle. Sign in first and update handles from Settings.', 409));
+      }
+      if (!emailMatches && !ghMatches && !lcMatches) {
+        return next(new AppError('ACCOUNT_CONFLICT', 'Account already exists.', 409));
+      }
     }
   }
 
@@ -176,34 +217,40 @@ authRouter.post('/auth/register-or-login', async (req: Request, res: Response, n
 
 /**
  * GET /api/auth/github
- * Start GitHub OAuth flow
+ * Start GitHub OAuth flow with browser-bound state cookie
  */
-authRouter.get('/auth/github', (req: Request, res: Response) => {
-  const state = generateOAuthState();
-  pendingStates.add(state);
+authRouter.get('/auth/github', (req: Request, res: Response, next: NextFunction) => {
+  if (!config.githubClientId || !config.githubClientSecret) {
+    return next(new AppError('OAUTH_NOT_CONFIGURED', 'GitHub OAuth is not configured on this server. Connect using your public GitHub ID instead.', 503));
+  }
 
+  const state = generateOAuthState();
+  pendingStates.set(state, Date.now() + 10 * 60 * 1000);
   setTimeout(() => pendingStates.delete(state), 10 * 60 * 1000);
 
-  const scope = 'read:user user:email repo';
-  const githubAuthUrl = `https://github.com/login/oauth/authorize?client_id=${config.githubClientId}&scope=${encodeURIComponent(scope)}&state=${state}&redirect_uri=${encodeURIComponent(config.githubCallbackUrl)}`;
+  const cookieFlags = ['HttpOnly', 'Path=/', 'Max-Age=600', 'SameSite=None', 'Secure', 'Partitioned'].join('; ');
+  res.setHeader('Set-Cookie', `${OAUTH_STATE_COOKIE}=${encodeURIComponent(state)}; ${cookieFlags}`);
 
-  res.json({
-    url: githubAuthUrl,
-    state
-  });
+  const scope = 'read:user user:email repo';
+  const githubAuthUrl = `https://github.com/login/oauth/authorize?client_id=${encodeURIComponent(config.githubClientId)}&scope=${encodeURIComponent(scope)}&state=${encodeURIComponent(state)}&redirect_uri=${encodeURIComponent(config.githubCallbackUrl)}`;
+
+  res.json({ url: githubAuthUrl, state });
 });
 
 /**
  * GET /api/auth/github/callback
- * Finish OAuth, exchange code for access token, create or update user
+ * Finish OAuth, validate browser-bound state cookie, pass token via URL hash fragment
  */
 authRouter.get('/auth/github/callback', async (req: Request, res: Response, next: NextFunction) => {
   const { code, state } = req.query as { code?: string; state?: string };
+  const cookieState = readCookie(req, OAUTH_STATE_COOKIE);
+  const expiresAt = state ? pendingStates.get(state) : undefined;
 
-  if (!code || !state || !pendingStates.has(state)) {
+  if (!code || !state || !cookieState || !expiresAt || Date.now() > expiresAt || !safeEqual(state, cookieState)) {
     return next(new AppError('INVALID_STATE', 'Invalid or expired OAuth state parameter. Please try logging in again.', 400));
   }
   pendingStates.delete(state);
+  res.setHeader('Set-Cookie', `${OAUTH_STATE_COOKIE}=; HttpOnly; Path=/; Max-Age=0; SameSite=None; Secure; Partitioned`);
 
   try {
     const tokenRes = await axios.post(
@@ -214,10 +261,7 @@ authRouter.get('/auth/github/callback', async (req: Request, res: Response, next
         code,
         redirect_uri: config.githubCallbackUrl
       },
-      {
-        headers: { Accept: 'application/json' },
-        timeout: 10000
-      }
+      { headers: { Accept: 'application/json' }, timeout: 10000 }
     );
 
     const accessToken = tokenRes.data?.access_token;
@@ -229,20 +273,20 @@ authRouter.get('/auth/github/callback', async (req: Request, res: Response, next
       headers: {
         Authorization: `Bearer ${accessToken}`,
         'User-Agent': 'DevProfile-App'
-      }
+      },
+      timeout: 10000
     });
 
     const ghUser = userRes.data;
     const encryptedToken = encryptToken(accessToken);
 
     let user = db.prepare('SELECT * FROM users WHERE github_id = ?').get(String(ghUser.id)) as any;
-    let rawApiKey: string | null = null;
 
     if (!user) {
       const newId = randomUUID();
-      rawApiKey = generateApiKey();
+      const rawApiKey = generateApiKey();
       const apiKeyHash = hashApiKey(rawApiKey);
-      const publicSlug = (ghUser.login || `dev_${Math.floor(Math.random() * 10000)}`).toLowerCase();
+      const publicSlug = generateUniqueSlug(ghUser.login || `dev_${Math.floor(Math.random() * 10000)}`);
 
       db.prepare(`
         INSERT INTO users (id, name, email, github_id, github_username, github_token_enc, api_key_hash, public_slug, is_public)
@@ -250,7 +294,7 @@ authRouter.get('/auth/github/callback', async (req: Request, res: Response, next
       `).run(
         newId,
         ghUser.name || ghUser.login,
-        ghUser.email || `${ghUser.login}@users.noreply.github.com`,
+        (ghUser.email || `${ghUser.login}@users.noreply.github.com`).toLowerCase(),
         String(ghUser.id),
         ghUser.login,
         encryptedToken,
@@ -273,7 +317,8 @@ authRouter.get('/auth/github/callback', async (req: Request, res: Response, next
       { expiresIn: '7d' }
     );
 
-    res.redirect(`${config.frontendUrl}/auth/callback?token=${sessionJwt}${rawApiKey ? `&apiKey=${rawApiKey}` : ''}`);
+    // Send JWT in hash fragment (never sent to servers or Referer headers); API key stays in Settings -> Regenerate
+    res.redirect(`${config.frontendUrl}/#token=${encodeURIComponent(sessionJwt)}`);
   } catch (err: any) {
     next(new AppError('OAUTH_ERROR', err.message || 'GitHub OAuth callback error', 500));
   }
@@ -281,13 +326,15 @@ authRouter.get('/auth/github/callback', async (req: Request, res: Response, next
 
 /**
  * POST /api/auth/demo-login
- * Direct demo authentication for testing and professor evaluations
+ * Pinned strictly to the seeded demo account (never falls back to LIMIT 1)
  */
 authRouter.post('/auth/demo-login', (req: Request, res: Response) => {
-  const user = db.prepare('SELECT id, name, email, github_username, leetcode_username, public_slug, is_public FROM users LIMIT 1').get() as any;
+  const user = db.prepare(
+    'SELECT id, name, email, github_username, leetcode_username, public_slug, is_public FROM users WHERE id = ?'
+  ).get(DEMO_USER_ID) as any;
 
   if (!user) {
-    return res.status(404).json({ error: { code: 'NO_USERS', message: 'No seed user available. Run seed script first.' } });
+    return res.status(404).json({ error: { code: 'DEMO_UNAVAILABLE', message: 'Demo workspace is not available. Run seed script or create your own profile.' } });
   }
 
   const token = jwt.sign(
@@ -298,7 +345,15 @@ authRouter.post('/auth/demo-login', (req: Request, res: Response) => {
 
   res.json({
     token,
-    user
+    user: {
+      id: user.id,
+      name: user.name,
+      email: user.email,
+      githubUsername: user.github_username,
+      leetcodeUsername: user.leetcode_username,
+      publicSlug: user.public_slug,
+      isPublic: Boolean(user.is_public)
+    }
   });
 });
 

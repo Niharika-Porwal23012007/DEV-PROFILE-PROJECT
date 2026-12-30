@@ -46,8 +46,9 @@ export function App() {
   }
 
   useEffect(() => {
-    const params = new URLSearchParams(window.location.search);
-    const token = params.get('token');
+    const hashParams = new URLSearchParams(window.location.hash.replace(/^#/, ''));
+    const searchParams = new URLSearchParams(window.location.search);
+    const token = hashParams.get('token') || searchParams.get('token');
     if (token) {
       localStorage.setItem('devprofile_token', token);
       window.history.replaceState({}, document.title, window.location.pathname);

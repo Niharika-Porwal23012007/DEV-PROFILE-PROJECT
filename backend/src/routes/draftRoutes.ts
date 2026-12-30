@@ -40,7 +40,7 @@ draftRouter.post('/drafts', requireAuth, (req: Request, res: Response, next: Nex
       WHERE user_id = ? ORDER BY date DESC LIMIT 7
     `).all(userId) as any[];
 
-    const streakScores = db.prepare('SELECT consistency_score as score FROM daily_scores WHERE user_id = ? ORDER BY date DESC LIMIT 30').all(userId) as any[];
+    const streakScores = db.prepare('SELECT date, consistency_score as score FROM daily_scores WHERE user_id = ? ORDER BY date DESC LIMIT 30').all(userId) as any[];
     const streak = AnalysisService.calculateStreak(streakScores);
 
     const activeRepo = db.prepare(`
@@ -76,10 +76,27 @@ draftRouter.post('/drafts', requireAuth, (req: Request, res: Response, next: Nex
       ? Math.round(scores.reduce((a, b) => a + b.score, 0) / scores.length)
       : 0;
 
+    const recentSolvedRows = db.prepare(`
+      SELECT topic_tags FROM leetcode_solved_problems
+      WHERE user_id = ? AND solved_at >= datetime('now', '-7 days')
+    `).all(userId) as any[];
+    const topicFreq = new Map<string, number>();
+    for (const row of recentSolvedRows) {
+      try {
+        const tags = JSON.parse(row.topic_tags || '[]');
+        for (const t of tags) {
+          if (typeof t === 'string' && t) topicFreq.set(t, (topicFreq.get(t) || 0) + 1);
+        }
+      } catch {}
+    }
+    const topEntry = Array.from(topicFreq.entries()).sort((a, b) => b[1] - a[1])[0];
+    const verifiedTopTopic = topEntry ? topEntry[0] : topTopicName;
+    const verifiedTopTopicCount = topEntry ? topEntry[1] : verifiedSolves;
+
     generatedText = DraftService.generateWeeklyPost({
       totalSolves: verifiedSolves,
-      topTopic: topTopicName,
-      topTopicCount: Math.max(1, Math.round(verifiedSolves * 0.4)),
+      topTopic: verifiedTopTopic,
+      topTopicCount: verifiedTopTopicCount,
       totalCommits: verifiedCommits,
       activeRepo: activeRepo?.repo_name || 'workspace-repo',
       codingHours,
@@ -104,17 +121,24 @@ draftRouter.post('/drafts', requireAuth, (req: Request, res: Response, next: Nex
       ));
     }
 
+    const highlights: string[] = [
+      `Primary stack: ${repo.primary_language || 'Software Engineering'}`,
+      `Recorded ${verifiedTotalCommits} synced commits across tracked GitHub activity`
+    ];
+    if (Number(repo.stars || 0) > 0) {
+      highlights.push(`Reached ${Number(repo.stars)} GitHub stars`);
+    }
+    if (repo.pushed_at) {
+      highlights.push(`Latest repository push on ${String(repo.pushed_at).split('T')[0]}`);
+    }
+
     generatedText = DraftService.generateProjectPost({
       repoName: repo.repo_name,
       githubUsername: userRow?.github_username || 'developer',
-      commitsCount: Math.min(24, verifiedTotalCommits),
+      commitsCount: verifiedTotalCommits,
       primaryLanguage: repo.primary_language || 'Code',
       stars: Number(repo.stars || 0),
-      recentFeatures: [
-        'Automated background session tracking with VS Code extension',
-        'Spaced-repetition queue with 3, 7, 21, and 30 day retention checks',
-        'Real-time consistency score algorithm factoring GitHub and LeetCode activity'
-      ]
+      recentFeatures: highlights
     });
   } else if (type === 'profile') {
     const repos = db.prepare('SELECT primary_language FROM github_repos WHERE user_id = ?').all(userId) as any[];
@@ -213,7 +237,7 @@ draftRouter.get('/report/weekly', requireAuth, (req: Request, res: Response) => 
     summary: {
       totalSolves: solves?.count || 0,
       totalCommits: commits?.total || 0,
-      codingHours: Math.round(((coding?.total_sec || coding?.total || 0) / 3600) * 10) / 10,
+      codingHours: Math.round(((coding?.total || 0) / 3600) * 10) / 10,
       activeRepositories: repos
     },
     dailyBreakdown,

@@ -8,6 +8,8 @@ import { AppError } from '../middleware/errorHandler';
 import { randomUUID } from 'crypto';
 import { validateGitHubId, validateLeetCodeId } from '../utils/handleValidation';
 import { runNightlyJobs } from '../cron/scheduler';
+import { config } from '../config';
+import { safeEqual } from '../services/cryptoService';
 
 export const syncRouter = Router();
 
@@ -67,7 +69,14 @@ syncRouter.post('/connect/github', requireAuth, async (req: Request, res: Respon
   }
 
   const cleanUsername = check.value;
+  const existingGh = db.prepare('SELECT github_username FROM users WHERE id = ?').get(req.user!.id) as any;
+  const changedHandle = (existingGh?.github_username || '').toLowerCase() !== cleanUsername.toLowerCase();
+
   db.prepare('UPDATE users SET github_username = ?, github_token_enc = NULL WHERE id = ?').run(cleanUsername, req.user!.id);
+  if (changedHandle) {
+    db.prepare('DELETE FROM github_repos WHERE user_id = ?').run(req.user!.id);
+    db.prepare('DELETE FROM github_daily WHERE user_id = ?').run(req.user!.id);
+  }
 
   try {
     const syncRes = await GitHubSync.syncUser(req.user!.id);
@@ -90,7 +99,7 @@ syncRouter.post('/connect/github', requireAuth, async (req: Request, res: Respon
 syncRouter.post('/sync', requireAuth, async (req: Request, res: Response, next: NextFunction) => {
   const userId = req.user!.id;
   const user = db.prepare('SELECT id, github_token_enc, github_username, leetcode_username FROM users WHERE id = ?').get(userId) as any;
-  const isDemoAccount = userId === 'usr_abc_001' || user?.github_username === 'abcdev';
+  const isDemoAccount = userId === 'usr_abc_001';
 
   const now = Date.now();
   const lastSync = lastManualSyncTimes.get(userId) || 0;
@@ -160,7 +169,9 @@ syncRouter.post('/sync', requireAuth, async (req: Request, res: Response, next: 
   const commitCount = commits?.commits || 0;
   const codingMinutes = Math.round((coding?.total_sec || 0) / 60);
 
-  const score = AnalysisService.calculateDailyScore(solvedCount, commitCount, codingMinutes);
+  const codingGoalRow = db.prepare("SELECT target_value FROM goals WHERE user_id = ? AND type = 'daily_coding_min'").get(userId) as any;
+  const codingTargetMin = Number(codingGoalRow?.target_value || 60);
+  const score = AnalysisService.calculateDailyScore(solvedCount, commitCount, codingMinutes, codingTargetMin);
 
   const existingScore = db.prepare('SELECT id FROM daily_scores WHERE user_id = ? AND date = ?').get(userId, today) as any;
   if (existingScore) {
@@ -193,9 +204,14 @@ syncRouter.post('/sync', requireAuth, async (req: Request, res: Response, next: 
 
 /**
  * POST /api/scheduler/trigger
- * Secured endpoint for external cron triggers (Deployment Guide Section 4.4)
+ * Secured endpoint for external cron triggers (requires X-Cron-Secret header)
  */
-syncRouter.post('/scheduler/trigger', requireAuth, async (req: Request, res: Response, next: NextFunction) => {
+syncRouter.post('/scheduler/trigger', async (req: Request, res: Response, next: NextFunction) => {
+  const provided = String(req.headers['x-cron-secret'] || '');
+  if (!config.cronSecret || !provided || !safeEqual(provided, config.cronSecret)) {
+    return next(new AppError('FORBIDDEN', 'Valid X-Cron-Secret header required to trigger nightly jobs.', 403));
+  }
+
   try {
     await runNightlyJobs();
     res.json({ message: 'Nightly scheduler jobs executed successfully.' });

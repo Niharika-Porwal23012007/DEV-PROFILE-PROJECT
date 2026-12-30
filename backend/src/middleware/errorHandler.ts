@@ -20,7 +20,13 @@ export function errorHandler(
 ) {
   const statusCode = err.statusCode || (err.status ? err.status : 500);
   const code = err.code || (statusCode === 429 ? 'RATE_LIMITED' : statusCode === 401 ? 'UNAUTHORIZED' : 'INTERNAL_ERROR');
-  const message = err.message || 'An unexpected server error occurred';
+  if (statusCode >= 500) {
+    console.error('[Error]', code, err.message || err);
+  }
+  const message =
+    statusCode >= 500 && process.env.NODE_ENV === 'production' && !(err instanceof AppError)
+      ? 'An unexpected server error occurred'
+      : err.message || 'An unexpected server error occurred';
 
   res.status(statusCode).json({
     error: {

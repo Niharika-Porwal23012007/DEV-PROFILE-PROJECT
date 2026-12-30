@@ -47,7 +47,7 @@ export const api = {
   // Auth
   getGithubAuthUrl: () => apiRequest<{ url: string; state: string }>('/auth/github'),
   demoLogin: () => apiRequest<{ token: string; user: any }>('/auth/demo-login', { method: 'POST' }),
-  registerOrLogin: (data: { name?: string; email?: string; githubUsername?: string; leetcodeUsername?: string }) =>
+  registerOrLogin: (data: { name?: string; email?: string; password?: string; githubUsername?: string; leetcodeUsername?: string }) =>
     apiRequest<{ token: string; apiKey?: string; user: any }>('/auth/register-or-login', {
       method: 'POST',
       body: JSON.stringify(data)

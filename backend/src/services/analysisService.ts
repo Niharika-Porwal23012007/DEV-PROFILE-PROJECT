@@ -88,7 +88,7 @@ export class AnalysisService {
    * Calculate current streak with 1 freeze day per 7-day rolling window
    * Streak threshold: score >= 30
    */
-  static calculateStreak(scoresChronologicalDesc: { date: string; score: number }[], threshold = 30): {
+  static calculateStreak(scoresChronologicalDesc: { date?: string; score: number }[], threshold = 30): {
     currentStreak: number;
     longestStreak: number;
     freezeDaysUsedThisWeek: number;
@@ -97,24 +97,72 @@ export class AnalysisService {
       return { currentStreak: 0, longestStreak: 0, freezeDaysUsedThisWeek: 0 };
     }
 
+    const dayDiff = (newerIso?: string, olderIso?: string): number => {
+      if (!newerIso || !olderIso) return 1;
+      const dNew = new Date(`${newerIso.slice(0, 10)}T00:00:00Z`).getTime();
+      const dOld = new Date(`${olderIso.slice(0, 10)}T00:00:00Z`).getTime();
+      if (Number.isNaN(dNew) || Number.isNaN(dOld)) return 1;
+      return Math.round((dNew - dOld) / (24 * 60 * 60 * 1000));
+    };
+
+    // Build chronological ascending list to accurately compute longest consecutive streak
+    const asc = [...scoresChronologicalDesc].reverse();
+    let longestStreak = 0;
+    let running = 0;
+    let prevActiveDate: string | undefined;
+    for (const item of asc) {
+      if (item.score >= threshold) {
+        if (!prevActiveDate || dayDiff(item.date, prevActiveDate) === 1) {
+          running++;
+        } else if (dayDiff(item.date, prevActiveDate) === 0) {
+          // Duplicate date entry
+        } else {
+          running = 1;
+        }
+        prevActiveDate = item.date;
+        if (running > longestStreak) longestStreak = running;
+      } else {
+        running = 0;
+        prevActiveDate = undefined;
+      }
+    }
+
+    // Current streak walking backwards from newest day with 1 freeze day per 7-day rolling window
     let currentStreak = 0;
     let freezeDaysUsedThisWeek = 0;
-    let daysExamined = 0;
+    const freezeWindowCounts = new Map<number, number>();
+    let calendarOffset = 0;
 
     for (let i = 0; i < scoresChronologicalDesc.length; i++) {
       const day = scoresChronologicalDesc[i];
-      daysExamined++;
+      if (i > 0) {
+        const gap = dayDiff(scoresChronologicalDesc[i - 1].date, day.date);
+        if (gap > 1) {
+          // Missing calendar days count as missed days between entries
+          for (let m = 1; m < gap; m++) {
+            calendarOffset++;
+            const win = Math.floor(calendarOffset / 7);
+            const used = freezeWindowCounts.get(win) || 0;
+            if (used === 0) {
+              freezeWindowCounts.set(win, 1);
+              if (win === 0) freezeDaysUsedThisWeek = 1;
+            } else {
+              return { currentStreak, longestStreak: Math.max(longestStreak, currentStreak), freezeDaysUsedThisWeek };
+            }
+          }
+        }
+        calendarOffset++;
+      }
 
+      const currentWindowIndex = Math.floor(calendarOffset / 7);
       if (day.score >= threshold) {
         currentStreak++;
       } else {
-        // Check if we can use our 1 freeze day per 7 days
-        const currentWindowIndex = Math.floor(daysExamined / 7);
-        if (freezeDaysUsedThisWeek === 0) {
-          freezeDaysUsedThisWeek++;
-          // Freeze day preserves streak without adding to it
+        const usedInWindow = freezeWindowCounts.get(currentWindowIndex) || 0;
+        if (usedInWindow === 0) {
+          freezeWindowCounts.set(currentWindowIndex, 1);
+          if (currentWindowIndex === 0) freezeDaysUsedThisWeek = 1;
         } else {
-          // Cannot freeze again in same window
           break;
         }
       }
@@ -122,7 +170,7 @@ export class AnalysisService {
 
     return {
       currentStreak,
-      longestStreak: Math.max(currentStreak, scoresChronologicalDesc.filter(s => s.score >= threshold).length),
+      longestStreak: Math.max(longestStreak, currentStreak),
       freezeDaysUsedThisWeek
     };
   }
@@ -459,10 +507,17 @@ export class AnalysisService {
   ): SkillGapItem[] {
     const gaps: SkillGapItem[] = [];
 
-    // Check algorithmic topics without repository demonstration
-    const dsaTopics = ['Graph', 'Dynamic Programming', 'Trie', 'Backtracking', 'Tree'];
-    for (const dsa of dsaTopics) {
-      const count = leetcodeTopics[dsa] || 0;
+    // Check algorithmic topics without repository demonstration (supports singular & plural tag variants)
+    const dsaTopics: Array<{ label: string; keys: string[] }> = [
+      { label: 'Graphs', keys: ['Graphs', 'Graph'] },
+      { label: 'Dynamic Programming', keys: ['Dynamic Programming'] },
+      { label: 'Trie', keys: ['Trie', 'Tries'] },
+      { label: 'Backtracking', keys: ['Backtracking'] },
+      { label: 'Trees', keys: ['Trees', 'Tree', 'Binary Tree'] }
+    ];
+    for (const dsaObj of dsaTopics) {
+      const count = dsaObj.keys.reduce((acc, k) => acc + (leetcodeTopics[k] || 0), 0);
+      const dsa = dsaObj.label;
       if (count >= 8) {
         gaps.push({
           category: dsa,
@@ -517,19 +572,41 @@ export class AnalysisService {
     const dayBuckets = new Array(7).fill(0);
     const dayNames = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
 
-    for (const s of sessionTimestamps) {
-      try {
-        const d = new Date(s.timestamp);
-        // Normalize to hour and day in timezone
-        const hour = d.getHours();
-        const day = d.getDay();
-        const minutes = Math.round(s.durationSec / 60);
+    let formatter: Intl.DateTimeFormat | null = null;
+    try {
+      formatter = new Intl.DateTimeFormat('en-US', {
+        timeZone: timezone,
+        hour: 'numeric',
+        hour12: false,
+        weekday: 'long'
+      });
+    } catch {
+      formatter = null;
+    }
 
-        hourBuckets[hour] += minutes;
-        dayBuckets[day] += minutes;
-      } catch (err) {
-        // Skip invalid date
+    for (const s of sessionTimestamps) {
+      const d = new Date(s.timestamp);
+      if (Number.isNaN(d.getTime())) continue;
+      let hour = d.getUTCHours();
+      let day = d.getUTCDay();
+
+      if (formatter) {
+        const parts = formatter.formatToParts(d);
+        const hPart = parts.find(p => p.type === 'hour')?.value;
+        const wPart = parts.find(p => p.type === 'weekday')?.value;
+        if (hPart !== undefined) {
+          const parsedHour = parseInt(hPart, 10);
+          hour = parsedHour === 24 ? 0 : parsedHour;
+        }
+        if (wPart) {
+          const idx = dayNames.indexOf(wPart);
+          if (idx !== -1) day = idx;
+        }
       }
+
+      const minutes = Math.round(s.durationSec / 60);
+      hourBuckets[hour] += minutes;
+      dayBuckets[day] += minutes;
     }
 
     const peakHours = hourBuckets

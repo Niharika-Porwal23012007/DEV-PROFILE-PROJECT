@@ -11,13 +11,30 @@ let statusBarItem: vscode.StatusBarItem;
 export function activate(context: vscode.ExtensionContext) {
   console.log('DevProfile extension is now active!');
 
+  const refreshStatusBarTooltip = () => {
+    const config = vscode.workspace.getConfiguration('devprofile');
+    const apiUrl = config.get<string>('apiUrl', 'http://localhost:3000').replace(/\/$/, '');
+    const apiKey = config.get<string>('apiKey', '').trim();
+    statusBarItem.tooltip = apiKey
+      ? `DevProfile connected target: ${apiUrl} (click to open)`
+      : `DevProfile target: ${apiUrl} — API key missing (set devprofile.apiKey)`;
+  };
+
   // Status Bar Item
   statusBarItem = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Right, 100);
   statusBarItem.text = '$(pulse) DevProfile: Active';
-  statusBarItem.tooltip = 'Click to open DevProfile dashboard';
+  refreshStatusBarTooltip();
   statusBarItem.command = 'devprofile.openDashboard';
   statusBarItem.show();
   context.subscriptions.push(statusBarItem);
+
+  context.subscriptions.push(
+    vscode.workspace.onDidChangeConfiguration((e) => {
+      if (e.affectsConfiguration('devprofile.apiUrl') || e.affectsConfiguration('devprofile.apiKey')) {
+        refreshStatusBarTooltip();
+      }
+    })
+  );
 
   // Initialize managers
   sessionTracker = new SessionTracker(context);
@@ -64,8 +81,8 @@ export function activate(context: vscode.ExtensionContext) {
     vscode.commands.registerCommand('devprofile.togglePomodoro', () => pomodoroTimer.toggle()),
     vscode.commands.registerCommand('devprofile.openDashboard', () => {
       const config = vscode.workspace.getConfiguration('devprofile');
-      const apiUrl = config.get<string>('apiUrl', 'http://localhost:3000');
-      vscode.env.openExternal(vscode.Uri.parse(apiUrl.includes(':5000') ? apiUrl.replace(':5000', ':5173') : apiUrl));
+      const apiUrl = config.get<string>('apiUrl', 'http://localhost:3000').replace(/\/$/, '');
+      vscode.env.openExternal(vscode.Uri.parse(apiUrl));
     }),
     vscode.commands.registerCommand('devprofile.toggleTracking', () => {
       const isPaused = sessionTracker.isTrackingPaused();

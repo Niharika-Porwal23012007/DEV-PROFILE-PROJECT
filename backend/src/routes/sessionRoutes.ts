@@ -36,10 +36,13 @@ sessionRouter.post('/sessions', requireAuth, (req: Request, res: Response, next:
 
   db.transaction(() => {
     for (const s of sessions) {
-      if (!s.project || !s.language || typeof s.durationSec !== 'number') continue;
+      if (!s || typeof s.project !== 'string' || !s.project.trim() || typeof s.language !== 'string' || !s.language.trim() || typeof s.durationSec !== 'number' || !Number.isFinite(s.durationSec)) {
+        continue;
+      }
 
-      const durationSec = Math.max(1, Math.round(s.durationSec));
-      const startTime = s.start || new Date().toISOString();
+      const durationSec = Math.min(86400, Math.max(1, Math.round(s.durationSec)));
+      const parsedStart = typeof s.start === 'string' ? new Date(s.start) : new Date();
+      const startTime = Number.isNaN(parsedStart.getTime()) ? new Date().toISOString() : parsedStart.toISOString();
       const dateStr = startTime.split('T')[0];
 
       insertSession.run(
@@ -98,14 +101,14 @@ sessionRouter.post('/sessions', requireAuth, (req: Request, res: Response, next:
 sessionRouter.post('/problem-times', requireAuth, (req: Request, res: Response, next: NextFunction) => {
   const { problem, durationSec, difficultyFeeling } = req.body;
 
-  if (!problem || typeof durationSec !== 'number') {
-    return next(new AppError('BAD_REQUEST', 'Fields "problem" and "durationSec" are required.', 400));
+  if (!problem || typeof problem !== 'string' || typeof durationSec !== 'number' || !Number.isFinite(durationSec) || durationSec <= 0 || durationSec > 86400) {
+    return next(new AppError('BAD_REQUEST', 'Fields "problem" and valid "durationSec" (1-86400) are required.', 400));
   }
 
   const userId = req.user!.id;
   const problemSlug = String(problem).toLowerCase().trim().replace(/[^a-z0-9]+/g, '-');
   const duration = Math.round(durationSec);
-  const feeling = difficultyFeeling || 'Medium';
+  const feeling = typeof difficultyFeeling === 'string' && difficultyFeeling.trim() ? difficultyFeeling.trim() : 'Medium';
 
   db.prepare(`
     INSERT INTO problem_times (id, user_id, problem_slug, duration_sec, felt_difficulty)

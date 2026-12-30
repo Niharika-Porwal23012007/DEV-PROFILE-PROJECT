@@ -55,13 +55,16 @@ plannerRouter.get('/plan/today', requireAuth, async (req: Request, res: Response
     }
   }
 
-  // D. Goal progress today
+  // D. Goal progress today (includes submissionCalendar solves)
   const solves = db.prepare("SELECT COUNT(*) as count FROM leetcode_solved_problems WHERE user_id = ? AND date(solved_at) = ?").get(userId, today) as any;
+  const latestLcSnap = db.prepare("SELECT calendar_json FROM leetcode_snapshots WHERE user_id = ? AND sync_status = 'success' ORDER BY date DESC LIMIT 1").get(userId) as any;
+  const { parseSubmissionCalendarByDate } = await import('../sync/leetcodeSync');
+  const calByDate = parseSubmissionCalendarByDate(latestLcSnap?.calendar_json);
   const commits = db.prepare("SELECT commits FROM github_daily WHERE user_id = ? AND date = ?").get(userId, today) as any;
   const coding = db.prepare("SELECT total_sec FROM coding_daily WHERE user_id = ? AND date = ?").get(userId, today) as any;
 
   // E. Streak
-  const dailyScores = db.prepare('SELECT consistency_score as score FROM daily_scores WHERE user_id = ? ORDER BY date DESC LIMIT 30').all(userId) as any[];
+  const dailyScores = db.prepare('SELECT date, consistency_score as score FROM daily_scores WHERE user_id = ? ORDER BY date DESC LIMIT 30').all(userId) as any[];
   const streak = AnalysisService.calculateStreak(dailyScores);
 
   const input: PlannerInput = {
@@ -69,7 +72,7 @@ plannerRouter.get('/plan/today', requireAuth, async (req: Request, res: Response
     reviewsDue,
     daysSinceLastCommit,
     goalProgress: {
-      leetcode: solves?.count || 0,
+      leetcode: Math.max(Number(solves?.count || 0), calByDate[today] || 0),
       commits: commits?.commits || 0,
       codingMin: Math.round((coding?.total_sec || 0) / 60)
     },

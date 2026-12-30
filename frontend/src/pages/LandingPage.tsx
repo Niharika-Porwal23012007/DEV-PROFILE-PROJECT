@@ -101,22 +101,18 @@ export const LandingPage: React.FC<LandingPageProps> = ({
   onLoginSuccess
 }) => {
   const [authMode, setAuthMode] = useState<'quick' | 'custom'>('custom');
-  const [profiles, setProfiles] = useState<any[]>([]);
   const [activeStage, setActiveStage] = useState<string>('connect');
   const [openFaq, setOpenFaq] = useState<number | null>(0);
 
   const [name, setName] = useState('');
   const [email, setEmail] = useState('');
+  const [password, setPassword] = useState('');
   const [githubUsername, setGithubUsername] = useState('');
   const [leetcodeUsername, setLeetcodeUsername] = useState('');
 
   const [submitted, setSubmitted] = useState(false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
-
-  useEffect(() => {
-    api.getProfiles().then(res => setProfiles(res.profiles || [])).catch(() => {});
-  }, []);
 
   const ghTrimmed = githubUsername.trim();
   const lcTrimmed = leetcodeUsername.trim();
@@ -152,6 +148,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({
       const res = await api.registerOrLogin({
         name: name.trim() || undefined,
         email: emailTrimmed || undefined,
+        password: password || undefined,
         githubUsername: ghTrimmed || undefined,
         leetcodeUsername: lcTrimmed || undefined
       });
@@ -165,32 +162,18 @@ export const LandingPage: React.FC<LandingPageProps> = ({
     }
   };
 
-  const handleQuickSelect = async (p: any) => {
+  const launchDemo = async () => {
     try {
       setLoading(true);
       setError(null);
-      const res = await api.registerOrLogin({
-        email: p.email,
-        githubUsername: p.github_username || 'abcdev',
-        leetcodeUsername: p.leetcode_username || 'abcdev'
-      });
+      const res = await api.demoLogin();
       localStorage.setItem('devprofile_token', res.token);
       onLoginSuccess(res.token, res.user);
     } catch (err: any) {
-      setError(err.message || 'Failed to authenticate profile');
+      setError(err.message || 'Demo workspace is currently unavailable.');
     } finally {
       setLoading(false);
     }
-  };
-
-  const launchDemo = () => {
-    const demoProfile = profiles.find(p => p.id === 'usr_abc_001') || {
-      email: 'abc@devprofile.io',
-      name: 'ABC',
-      github_username: 'abcdev',
-      leetcode_username: 'abcdev'
-    };
-    handleQuickSelect(demoProfile);
   };
 
   const currentStage = WORKFLOW_STAGES.find(s => s.id === activeStage) || WORKFLOW_STAGES[0];
@@ -354,7 +337,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({
                       Open Your Workspace
                     </h2>
                     <p className="text-xs text-neutral-500 dark:text-neutral-400 mt-0.5">
-                      Enter a valid GitHub ID or LeetCode ID, or select a saved profile.
+                      Enter a valid GitHub ID or LeetCode ID, or open the demo workspace.
                     </p>
                   </div>
 
@@ -381,7 +364,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({
                       }`}
                     >
                       <LogIn className="w-3.5 h-3.5" />
-                      <span>Saved Profiles ({profiles.length})</span>
+                      <span>Demo Workspace</span>
                     </button>
                   </div>
 
@@ -524,6 +507,23 @@ export const LandingPage: React.FC<LandingPageProps> = ({
                         )}
                       </div>
 
+                      <div>
+                        <label htmlFor="landing-password" className="font-semibold text-neutral-700 dark:text-neutral-300 block mb-1">
+                          Password <span className="font-normal text-neutral-400">(optional, min 6 chars)</span>
+                        </label>
+                        <input
+                          id="landing-password"
+                          type="password"
+                          value={password}
+                          onChange={(e) => {
+                            setPassword(e.target.value);
+                            if (error) setError(null);
+                          }}
+                          placeholder="Lock your account (optional)"
+                          className="w-full px-3.5 py-2.5 rounded-xl bg-[#F6F7F9] dark:bg-[#0A0A0C] border border-neutral-200 dark:border-white/[0.1] text-[#111114] dark:text-white placeholder-neutral-400 focus:outline-none focus:ring-2 focus:ring-[#FF4D24]/25 focus:border-[#FF4D24]"
+                        />
+                      </div>
+
                       <button
                         type="submit"
                         disabled={loading}
@@ -536,34 +536,29 @@ export const LandingPage: React.FC<LandingPageProps> = ({
                   )}
 
                   {authMode === 'quick' && (
-                    <div className="space-y-2.5">
-                      <p className="text-xs text-neutral-500 dark:text-neutral-400">
-                        Select a profile to enter its analytics workspace:
+                    <div className="space-y-3">
+                      <p className="text-xs text-neutral-500 dark:text-neutral-400 leading-relaxed">
+                        Explore the pre-seeded academic workspace with 35 days of commits, LeetCode solves, VS Code sessions, reviews, and LinkedIn drafts.
                       </p>
-                      <div className="divide-y divide-neutral-200 dark:divide-white/[0.08] border border-neutral-200 dark:border-white/[0.08] rounded-xl max-h-64 overflow-y-auto">
-                        {profiles.map((p) => (
-                          <button
-                            key={p.id}
-                            type="button"
-                            onClick={() => handleQuickSelect(p)}
-                            disabled={loading}
-                            className="w-full px-3.5 py-3 hover:bg-neutral-50 dark:hover:bg-white/[0.04] transition-colors text-left flex items-center justify-between"
-                          >
-                            <div className="flex items-center gap-3 min-w-0">
-                              <div className="w-7 h-7 rounded-lg bg-[#FF4D24] flex items-center justify-center font-bold text-xs text-white uppercase shrink-0">
-                                {p.name.charAt(0)}
-                              </div>
-                              <div className="min-w-0">
-                                <div className="font-semibold text-xs text-[#111114] dark:text-white truncate">{p.name}</div>
-                                <div className="text-[11px] text-neutral-500 dark:text-neutral-400 font-mono truncate">
-                                  gh: @{p.github_username || 'none'} &middot; lc: @{p.leetcode_username || 'none'}
-                                </div>
-                              </div>
+                      <button
+                        type="button"
+                        onClick={launchDemo}
+                        disabled={loading}
+                        className="w-full p-3.5 rounded-xl border border-neutral-200 dark:border-white/[0.08] bg-[#F6F7F9] dark:bg-[#0A0A0C] hover:border-[#FF4D24] transition-colors text-left flex items-center justify-between disabled:opacity-50"
+                      >
+                        <div className="flex items-center gap-3 min-w-0">
+                          <div className="w-8 h-8 rounded-lg bg-[#FF4D24] flex items-center justify-center font-bold text-xs text-white uppercase shrink-0">
+                            A
+                          </div>
+                          <div className="min-w-0">
+                            <div className="font-semibold text-xs text-[#111114] dark:text-white truncate">ABC Demo Workspace</div>
+                            <div className="text-[11px] text-neutral-500 dark:text-neutral-400 font-mono truncate">
+                              gh: @abcdev &middot; lc: @abcdev
                             </div>
-                            <ArrowRight className="w-3.5 h-3.5 text-neutral-400 shrink-0" />
-                          </button>
-                        ))}
-                      </div>
+                          </div>
+                        </div>
+                        <ArrowRight className="w-4 h-4 text-[#FF4D24] shrink-0" />
+                      </button>
                     </div>
                   )}
 

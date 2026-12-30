@@ -12,7 +12,8 @@
     "dev": "npm run build:frontend && cd backend && npx tsx src/server.ts",
     "dev:backend": "cd backend && npm run dev",
     "dev:frontend": "cd frontend && npm run dev",
-    "test": "cd backend && npm test",
+    "lint": "cd backend && npx tsc --noEmit && cd ../frontend && npx tsc --noEmit",
+    "test": "DATABASE_FILE=:memory: npx --yes tsx --test backend/src/__tests__/analysis.test.ts backend/src/__tests__/api.test.ts frontend/src/utils/dashboardMetrics.test.ts frontend/src/utils/handleValidation.test.ts",
     "seed": "cd backend && npm run seed"
   }
 }

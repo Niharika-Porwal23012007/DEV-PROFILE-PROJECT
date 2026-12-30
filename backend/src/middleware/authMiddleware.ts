@@ -30,14 +30,6 @@ export function requireAuth(req: Request, res: Response, next: NextFunction) {
   const authHeader = req.headers.authorization;
 
   if (!authHeader || !authHeader.startsWith('Bearer ')) {
-    // Check for development bypass header if in development mode
-    if (config.nodeEnv === 'development' && req.headers['x-demo-user']) {
-      const demoUser = db.prepare('SELECT id, name, email, github_username, leetcode_username, public_slug, is_public FROM users LIMIT 1').get() as any;
-      if (demoUser) {
-        req.user = demoUser;
-        return next();
-      }
-    }
     return next(new AppError('UNAUTHORIZED', 'Authorization token required. Please log in.', 401));
   }
 

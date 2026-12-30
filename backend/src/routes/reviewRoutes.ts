@@ -83,7 +83,7 @@ reviewRouter.post('/reviews/:id/done', requireAuth, (req: Request, res: Response
     db.prepare(`
       INSERT INTO reviews (id, user_id, problem_slug, due_date, interval_days)
       VALUES (?, ?, ?, ?, 3)
-    `).run(randomUUID(), userId, review.problem_slug, nextDateStr, 3);
+    `).run(randomUUID(), userId, review.problem_slug, nextDateStr);
   }
 
   res.json({

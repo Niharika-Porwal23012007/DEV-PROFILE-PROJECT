@@ -12,6 +12,8 @@ services:
       - key: JWT_SECRET
         generateValue: true
       - key: TOKEN_ENCRYPTION_KEY
-        value: 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+        generateValue: true
+      - key: CRON_SECRET
+        generateValue: true
       - key: PORT
-        value: 10000 
+        value: 10000

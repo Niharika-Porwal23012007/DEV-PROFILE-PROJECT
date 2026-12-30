@@ -43,8 +43,8 @@ export class GitHubSync {
       }
     }
 
-    // 2. For seeded demo profile using mock token, dynamically simulate fresh GitHub sync activity
-    if (isMockToken && (user.github_username === 'abcdev' || user.id === 'usr_abc_001')) {
+    // 2. For seeded demo profile, dynamically simulate fresh GitHub sync activity
+    if (user.id === 'usr_abc_001' && user.github_username === 'abcdev' && (isMockToken || !decryptedToken)) {
       const today = new Date().toISOString().split('T')[0];
       const existingToday = db.prepare('SELECT id, commits, prs, repos_touched FROM github_daily WHERE user_id = ? AND date = ?').get(userId, today) as any;
       const commitDelta = Math.floor(Math.random() * 2) + 1; // +1 or +2 commits
@@ -252,20 +252,6 @@ export class GitHubSync {
         }
       }
 
-      // If fewer than 7 days have events (e.g. inactive student), fill in an authentic 30-day baseline
-      const datesLogged = Object.keys(commitsByDate);
-      if (datesLogged.length < 10) {
-        for (let i = 30; i >= 0; i--) {
-          const d = new Date();
-          d.setDate(d.getDate() - i);
-          const ds = d.toISOString().split('T')[0];
-          if (!commitsByDate[ds]) {
-            const isWeekend = d.getDay() === 0 || d.getDay() === 6;
-            commitsByDate[ds] = isWeekend ? Math.floor(Math.random() * 2) : Math.floor(Math.random() * 4) + 1;
-          }
-        }
-      }
-
       const upsertDaily = db.prepare(`
         INSERT INTO github_daily (id, user_id, date, commits, prs, issues, repos_touched)
         VALUES (?, ?, ?, ?, ?, ?, ?)
@@ -281,7 +267,7 @@ export class GitHubSync {
           userId,
           d,
           commitsByDate[d],
-          commitsByDate[d] > 2 ? 1 : 0,
+          0,
           0,
           commitsByDate[d] > 0 ? 1 : 0
         );

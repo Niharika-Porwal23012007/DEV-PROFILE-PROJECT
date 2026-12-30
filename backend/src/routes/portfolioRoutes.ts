@@ -44,7 +44,7 @@ portfolioRouter.get('/portfolio/:publicSlug', (req: Request, res: Response) => {
   const commitsTotal = db.prepare('SELECT SUM(commits) as total FROM github_daily WHERE user_id = ?').get(user.id) as any;
   const codingTotal = db.prepare('SELECT SUM(total_sec) as total FROM coding_daily WHERE user_id = ?').get(user.id) as any;
 
-  const streakScores = db.prepare('SELECT consistency_score as score FROM daily_scores WHERE user_id = ? ORDER BY date DESC LIMIT 30').all(user.id) as any[];
+  const streakScores = db.prepare('SELECT date, consistency_score as score FROM daily_scores WHERE user_id = ? ORDER BY date DESC LIMIT 30').all(user.id) as any[];
   const streak = AnalysisService.calculateStreak(streakScores);
 
   let topics: string[] = [];
